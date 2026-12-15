@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { documentLimitFor, isUnlimited, limitsFrom } from "./limits";
+import { documentLimitFor, isUnlimited, limitsFrom, uploadsPerDayFor } from "./limits";
 
 describe("limitsFrom", () => {
   it("has the launch defaults", () => {
@@ -9,6 +9,8 @@ describe("limitsFrom", () => {
       maxFileMb: 10,
       maxFileBytes: 10 * 1024 * 1024,
       maxPages: 50,
+      maxTextChars: 150_000,
+      uploadsPerDay: 10,
       questionsPerMinute: 5,
       questionsPerDay: 30,
       agentRunsPerDay: 5,
@@ -30,12 +32,16 @@ describe("limitsFrom", () => {
     const limits = limitsFrom({
       MAX_DOCUMENTS_PER_USER: "5",
       MAX_FILE_MB: "4",
+      MAX_TEXT_CHARS: "90000",
+      UPLOADS_PER_DAY: "25",
       QUESTIONS_PER_DAY: "100",
       MAX_OUTPUT_TOKENS: "900",
     });
 
     expect(limits.maxDocuments).toBe(5);
     expect(limits.maxFileBytes).toBe(4 * 1024 * 1024);
+    expect(limits.maxTextChars).toBe(90_000);
+    expect(limits.uploadsPerDay).toBe(25);
     expect(limits.questionsPerDay).toBe(100);
     expect(limits.maxOutputTokens).toBe(900);
   });
@@ -52,6 +58,11 @@ describe("the unlimited list", () => {
 
   it("is comma-separated, ignoring spaces and empty entries", () => {
     expect([...limits.unlimitedUserIds]).toEqual(["user_demo", "user_other"]);
+  });
+
+  it("lifts the day's uploads only for the listed users", () => {
+    expect(uploadsPerDayFor("user_demo", limits)).toBeNull();
+    expect(uploadsPerDayFor("user_alice", limits)).toBe(10);
   });
 
   it("lifts the document limit only for the listed users", () => {

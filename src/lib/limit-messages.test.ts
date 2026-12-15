@@ -17,6 +17,14 @@ describe("limitMessage", () => {
       "This PDF has 120 pages. The free limit is 50.",
     ],
     [
+      { code: "TEXT_TOO_LONG", max: 150_000, chars: 410_000 },
+      "This file has 410,000 characters. The free limit is 150,000.",
+    ],
+    [
+      { code: "UPLOADS_PER_DAY", max: 10 },
+      "You've used today's 10 uploads. They reset at midnight UTC. Deleting a document doesn't give one back.",
+    ],
+    [
       { code: "DUPLICATE_DOCUMENT", existingName: "Lease.pdf" },
       'You already have this file as "Lease.pdf".',
     ],

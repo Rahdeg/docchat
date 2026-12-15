@@ -1,9 +1,9 @@
 import { APICallError, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ABOUT_ANSWER } from "@/features/chat/about";
-import { AI_LIMIT_MESSAGE } from "@/features/chat/message";
+import { AI_LIMIT_MESSAGE, TIMEOUT_MESSAGE } from "@/features/chat/message";
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -79,12 +79,13 @@ function body(overrides: Record<string, unknown> = {}) {
 
 const ask = (text: string) => ({ id: questionId, role: "user", parts: [{ type: "text", text }] });
 
-function post(payload: unknown) {
+function post(payload: unknown, signal?: AbortSignal) {
   return POST(
     new Request("http://localhost/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal,
     }),
   );
 }
@@ -166,6 +167,24 @@ function modelFailingAfter(text: string) {
   });
 }
 
+// Writes `text` (if any), then nothing more until the request is aborted, as a provider that has
+// stopped responding does.
+function modelHangingAfter(text: string) {
+  return new MockLanguageModelV4({
+    doStream: async ({ abortSignal }) => ({
+      stream: new ReadableStream({
+        start(controller) {
+          if (text) {
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: text });
+          }
+          abortSignal?.addEventListener("abort", () => controller.error(abortSignal.reason));
+        },
+      }),
+    }),
+  });
+}
+
 // Lets onEnd, which runs after the stream closes, finish.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -188,7 +207,7 @@ beforeEach(() => {
   mocks.consumeQuestion.mockResolvedValue({ ok: true, questionsLeft: 29, reservation });
   mocks.releaseReservation.mockResolvedValue(undefined);
   mocks.ensureChat.mockResolvedValue({ id: chatId, userId: alice, title: "Rent" });
-  mocks.saveUserMessage.mockResolvedValue(new Date("2026-10-28T10:00:00Z"));
+  mocks.saveUserMessage.mockResolvedValue(7);
   mocks.listMessages.mockResolvedValue([]);
   mocks.listReadyDocuments.mockResolvedValue([
     { id: "11111111-1111-4111-8111-111111111111", name: "Tenancy agreement.pdf" },
@@ -334,6 +353,101 @@ describe("POST /api/chat", () => {
       await settle();
 
       expect(mocks.releaseReservation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("our own time limit", () => {
+    // The SDK's total timeout is an AbortSignal.timeout: this one runs out when a test says.
+    let timer: AbortController;
+    beforeEach(() => {
+      timer = new AbortController();
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timer.signal);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const runOut = () =>
+      timer.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+
+    it.each([
+      ["before the answer starts", "", []],
+      ["partway through the answer", "The rent is ", ["text"]],
+    ])("%s: an error, given back, saved as failed", async (_label, text, savedText) => {
+      mocks.models.answer.model = modelHangingAfter(text);
+      const response = await post(body());
+      setTimeout(runOut, 30);
+
+      const all = await chunks(response);
+      await settle();
+
+      expect(all).toContainEqual({ type: "error", errorText: TIMEOUT_MESSAGE });
+      expect(all.some((c) => c.type === "abort")).toBe(false);
+      // Never "complete", and it doesn't tell the browser a question was used.
+      expect(all.find((c) => c.type === "finish")).toEqual({
+        type: "finish",
+        messageMetadata: { status: "failed" },
+      });
+      expect(mocks.releaseReservation).toHaveBeenCalledOnce();
+      expect(mocks.releaseReservation).toHaveBeenCalledWith(reservation);
+      expect(mocks.saveAnswer).toHaveBeenCalledOnce();
+      const [, , saved, status] = mocks.saveAnswer.mock.calls[0]!;
+      expect(status).toBe("failed");
+      expect(
+        (saved as { parts: { type: string }[] }).parts
+          .map((p) => p.type)
+          .filter((type) => type === "text"),
+      ).toEqual(savedText);
+    });
+
+    it("keeps counting an answer the user stops after it started", async () => {
+      mocks.models.answer.model = modelHangingAfter("The rent is ");
+      const stop = new AbortController();
+      const response = await post(body(), stop.signal);
+      setTimeout(() => stop.abort(), 30);
+
+      const all = await chunks(response);
+      await settle();
+
+      expect(all.some((c) => c.type === "abort")).toBe(true);
+      expect(all.some((c) => c.type === "error")).toBe(false);
+      expect(mocks.releaseReservation).not.toHaveBeenCalled();
+      expect(mocks.saveAnswer.mock.calls[0]![3]).toBe("stopped");
+    });
+  });
+
+  describe("giving a question back when the stream never starts", () => {
+    it.each([
+      ["listReadyDocuments", { documentIds: ["11111111-1111-4111-8111-111111111111"] }],
+      ["ensureChat", {}],
+      ["saveUserMessage", {}],
+      ["deleteMessagesAfter", { trigger: "regenerate-message" }],
+      ["listMessages", {}],
+    ] as const)("when %s fails", async (step, overrides) => {
+      const failure = new Error("connection terminated");
+      mocks[step].mockRejectedValueOnce(failure);
+
+      await expect(post(body(overrides))).rejects.toBe(failure);
+
+      expect(mocks.consumeQuestion).toHaveBeenCalledOnce();
+      expect(mocks.releaseReservation).toHaveBeenCalledOnce();
+      expect(mocks.releaseReservation).toHaveBeenCalledWith(reservation);
+      expect(mocks.saveAnswer).not.toHaveBeenCalled();
+    });
+
+    it("for a chat that isn't the user's", async () => {
+      mocks.ensureChat.mockResolvedValue(null);
+
+      expect((await post(body())).status).toBe(404);
+
+      expect(mocks.releaseReservation).toHaveBeenCalledOnce();
+    });
+
+    it("still reports the first error if giving it back fails too", async () => {
+      const failure = new Error("connection terminated");
+      mocks.ensureChat.mockRejectedValueOnce(failure);
+      mocks.releaseReservation.mockRejectedValueOnce(new Error("still down"));
+
+      await expect(post(body())).rejects.toBe(failure);
     });
   });
 
@@ -554,12 +668,11 @@ describe("POST /api/chat", () => {
   });
 
   it("on Try again, replaces the answers after the question", async () => {
-    const askedAt = new Date("2026-10-28T10:00:00Z");
-    mocks.saveUserMessage.mockResolvedValue(askedAt);
+    mocks.saveUserMessage.mockResolvedValue(42);
 
     await chunks(await post(body({ trigger: "regenerate-message" })));
 
-    expect(mocks.deleteMessagesAfter).toHaveBeenCalledWith(alice, chatId, askedAt);
+    expect(mocks.deleteMessagesAfter).toHaveBeenCalledWith(alice, chatId, 42);
   });
 
   it("searches a follow-up that reads as standalone as asked, without a rewrite call", async () => {

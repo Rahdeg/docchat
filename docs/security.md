@@ -106,12 +106,14 @@ input schema has a user field). Each call counts against the MCP rate limit firs
   | Documents       | 3 per user, any state      | Upload token routes, then `createDocument` under a per-user lock      |
   | File size       | 10 MB                      | Upload token routes (Blob's `maximumSizeInBytes`), `registerDocument` |
   | Pages           | 50 per PDF                 | `indexDocument`, before any text is read or embedded                  |
+  | Text length     | 150,000 characters         | Browser check, then `indexDocument`, before anything is embedded      |
+  | Uploads a day   | 10 a UTC day               | `createDocument`; deleting a document doesn't give one back           |
   | Duplicates      | one copy of a file         | Browser check, then `indexDocument` (SHA-256 under a lock)            |
   | Questions       | 5 a minute, 30 a UTC day   | `POST /api/chat` (new questions and "Try again")                      |
   | Task requests   | 5 a UTC day                | `POST /api/chat` in task mode (also a question)                       |
   | All questions   | 2,000 a UTC day, all users | `POST /api/chat`; also pauses MCP `search_documents`                  |
   | Re-reads        | 10 an hour                 | `retryDocument`                                                       |
-  | Uploads         | 20 an hour                 | `POST /api/documents/upload` (or `/upload/local`), one per file       |
+  | Upload tokens   | 20 an hour                 | `POST /api/documents/upload` (or `/upload/local`), one per file       |
   | MCP calls       | 60 a minute                | Every MCP tool call                                                   |
   | MCP searches    | 30 a minute, 200 a UTC day | MCP `search_documents`                                                |
   | Question length | 500 characters             | `POST /api/chat`, MCP `search_documents`                              |

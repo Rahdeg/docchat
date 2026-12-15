@@ -13,7 +13,7 @@ import {
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_DOCUMENTS = 3;
-const limits = { maxDocuments: MAX_DOCUMENTS, maxFileBytes: MAX_FILE_BYTES };
+const limits = { maxDocuments: MAX_DOCUMENTS, maxFileBytes: MAX_FILE_BYTES, maxTextChars: 150_000 };
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const uuid = "0b6f3a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";

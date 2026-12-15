@@ -45,7 +45,7 @@ export type RateLimitBucket = (typeof rateLimitBuckets)[number];
 export const rateLimitBucket = pgEnum("rate_limit_bucket", rateLimitBuckets);
 
 // What a daily usage counter counts (src/server/rate-limit.ts): questions on /chat (per user,
-// and across everyone for the global breaker), task requests, and MCP searches.
-export const usageCounterKinds = ["question", "agent-run", "mcp-search"] as const;
+// and across everyone for the global breaker), task requests, MCP searches, and documents added.
+export const usageCounterKinds = ["question", "agent-run", "mcp-search", "upload"] as const;
 export type UsageCounterKind = (typeof usageCounterKinds)[number];
 export const usageCounterKind = pgEnum("usage_counter_kind", usageCounterKinds);

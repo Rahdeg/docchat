@@ -193,10 +193,11 @@ against `pnpm dev` (reused if it's already running) or `E2E_BASE_URL`.
 - Blob paths are `users/<userId>/<uuid>-<name>`. The server checks the userId segment against the
   session in both the token route and `registerDocument`.
 - Upload rules live in `src/features/documents/upload-rules.ts`, shared by client and server: PDF,
-  `.md` and `.txt`; the numbers (`MAX_FILE_MB`, `MAX_DOCUMENTS_PER_USER`, `MAX_PAGES_PER_DOCUMENT`)
+  `.md` and `.txt`; the numbers (`MAX_FILE_MB`, `MAX_DOCUMENTS_PER_USER`, `MAX_PAGES_PER_DOCUMENT`,
+  `MAX_TEXT_CHARS` for everything that isn't a PDF, `UPLOADS_PER_DAY`)
   come from `src/lib/limits.ts` as `UploadLimits`. The document limit is checked when the upload
-  token is issued and again in `createDocument` under a per-user lock; never insert a document
-  elsewhere. The server checks the stored file's real size and its
+  token is issued and again in `createDocument` under a per-user lock, which also counts the
+  day's upload (never given back, not even on delete); never insert a document elsewhere. The server checks the stored file's real size and its
   leading bytes, not the browser's claims.
 - Indexing runs in `after()` from the Library page's Server Actions, so it gets that page's
   **`maxDuration` (300 s, `src/app/(app)/library/page.tsx`)**. Work that might take longer doesn't
@@ -262,8 +263,13 @@ against `pnpm dev` (reused if it's already running) or `E2E_BASE_URL`.
   `answerQuestion`) and `judge.ts`. They pace and retry through `callChatModel`
   (`call-model.ts`) and write an `ai_usage` row per generation (`recordGeneration`: `chat`,
   `rewrite`, `judge`). The route holds each question with `consumeQuestion` before anything is
-  saved, searched or sent to a model, and gives it back (`releaseReservation`, in `onEnd`) only
-  if it failed before the answer started streaming (`docs/adr/0010`).
+  saved, searched or sent to a model, and gives it back (`held.giveBack`) only
+  if the stream never started (the `finally` around `streamQuestion`), the model failed before
+  its answer started, or our own time limit ran out (`docs/adr/0010`). The SDK reports its
+  timeout as an `abort` chunk: only one with `request.signal` aborted is the user pressing Stop.
+- Messages are ordered by `message.seq` (an identity column), never by `created_at`: a JavaScript
+  `Date` drops Postgres's microseconds, so a time that has been through the server no longer
+  equals its row's.
 - Document text goes to the model only through `answerMessages` / `formatSources`
   (`prompts.ts`): numbered `<source>` blocks in the latest user message, marked untrusted, with
   look-alike tags escaped. Never put document text in the system prompt.

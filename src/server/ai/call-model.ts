@@ -82,6 +82,14 @@ export function isQuotaError(error: unknown): boolean {
   return /RESOURCE_EXHAUSTED/.test(`${failure?.responseBody ?? ""} ${message}`);
 }
 
+// Our own time limit ran out (the AI SDK's `timeout`, or AbortSignal.timeout), as opposed to the
+// user pressing Stop, which is an AbortError.
+export function isTimeoutError(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && "name" in error && error.name === "TimeoutError"
+  );
+}
+
 // How long to wait before retrying, or null to give up now.
 export function retryDelayMs(error: unknown, attempt: number): number | null {
   const failure = failureOf(error);

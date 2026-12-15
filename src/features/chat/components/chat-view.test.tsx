@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Proposal } from "../agent-parts";
-import type { ChatUIMessage } from "../message";
+import { TIMEOUT_MESSAGE, type ChatUIMessage } from "../message";
 import { asksForTasks, TURN_INTO_TASKS } from "../task-request";
 
 // The browser's side of the agent: "Turn this into tasks" sends an explicit task request, and
@@ -370,6 +370,41 @@ describe("free-tier limits in the composer", () => {
     expect(box.getAttribute("aria-describedby")).toBe("composer-limits");
     fireEvent.change(box, { target: { value: "What is the rent?" } });
     expect(screen.getByTestId("question-chars").textContent).toBe("17 / 20 characters");
+  });
+
+  it("says in a toast when the answer took too long, and keeps the question", async () => {
+    const sse = [
+      { type: "start", messageId: answerId },
+      { type: "error", errorText: TIMEOUT_MESSAGE },
+      { type: "finish", messageMetadata: { status: "failed" } },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            `${sse.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
+            {
+              headers: {
+                "Content-Type": "text/event-stream",
+                "x-vercel-ai-ui-message-stream": "v1",
+              },
+            },
+          ),
+      ),
+    );
+    renderComposer({ questionsLeft: 5 });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "What is the rent?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "That took too long, so it wasn't counted. Try again.",
+        expect.anything(),
+      ),
+    );
+    expect(screen.getAllByText("What is the rent?").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("questions-left").textContent).toBe("5 questions left today");
   });
 
   it("shows a refused question's wait time in a toast and puts the question back", async () => {

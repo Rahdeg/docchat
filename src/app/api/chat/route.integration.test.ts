@@ -41,7 +41,7 @@ const alice = `test_alice_${randomUUID()}`;
 const bob = `test_bob_${randomUUID()}`;
 let m: Modules;
 
-function ask(chatId: string, text: string, trigger = "submit-message") {
+function ask(chatId: string, text: string, trigger = "submit-message", id: string = randomUUID()) {
   return m.POST(
     new Request("http://localhost/api/chat", {
       method: "POST",
@@ -49,7 +49,7 @@ function ask(chatId: string, text: string, trigger = "submit-message") {
       body: JSON.stringify({
         chatId,
         trigger,
-        message: { id: randomUUID(), role: "user", parts: [{ type: "text", text }] },
+        message: { id, role: "user", parts: [{ type: "text", text }] },
       }),
     }),
   );
@@ -72,6 +72,12 @@ afterAll(async () => {
   await m.db.delete(m.schema.task).where(m.orm.inArray(m.schema.task.userId, users));
   await m.db.delete(m.schema.chat).where(m.orm.inArray(m.schema.chat.userId, users));
   await m.db.delete(m.schema.document).where(m.orm.inArray(m.schema.document.userId, users));
+  await m.db
+    .delete(m.schema.rateLimitEvent)
+    .where(m.orm.inArray(m.schema.rateLimitEvent.userId, users));
+  await m.db
+    .delete(m.schema.usageCounter)
+    .where(m.orm.inArray(m.schema.usageCounter.userId, users));
   await m.db.delete(m.schema.aiUsage).where(m.orm.inArray(m.schema.aiUsage.userId, users));
   await m.db.$client.end();
 });
@@ -109,6 +115,68 @@ describe.skipIf(!hasDatabase)("chat ownership (integration)", () => {
     const [question] = await m.queries.listMessages(alice, chatId);
     expect(await m.mutations.setFeedback(bob, question!.id, "down")).toBe(false);
     expect(await m.queries.getChat(alice, chatId)).not.toBeNull();
+  });
+});
+
+// "Try again" used to delete the question with its answer: the question's time came back from
+// Postgres without its microseconds, so the question counted as later than itself.
+describe.skipIf(!hasDatabase)("Try again (integration)", { timeout: 60_000 }, () => {
+  // Answered with a fixed line (src/features/chat/about.ts): no search and no model call.
+  const about = "What is DocChat?";
+  const roles = async (chatId: string) =>
+    (await m.queries.listMessages(alice, chatId)).map((message) => message.role);
+
+  it("keeps the question, and the messages before it, after a reload", async () => {
+    session.userId = alice;
+    const chatId = randomUUID();
+    const first = randomUUID();
+    const second = randomUUID();
+    await (await ask(chatId, about, "submit-message", first)).text();
+    await vi.waitFor(async () => expect(await roles(chatId)).toHaveLength(2), 10_000);
+    await (await ask(chatId, about, "submit-message", second)).text();
+    await vi.waitFor(async () => expect(await roles(chatId)).toHaveLength(4), 10_000);
+    const before = await m.queries.listMessages(alice, chatId);
+
+    await (await ask(chatId, about, "regenerate-message", second)).text();
+    await vi.waitFor(async () => expect(await roles(chatId)).toHaveLength(4), 10_000);
+
+    // What a reload shows: everything but the last answer is the same message as before.
+    const after = await m.queries.listMessages(alice, chatId);
+    expect(after.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+    expect(after[2]!.id).toBe(second);
+    expect(after[3]!.id).not.toBe(before[3]!.id);
+  });
+
+  it("goes by the order messages were saved, even when their times are identical", async () => {
+    const chatId = randomUUID();
+    const questionId = randomUUID();
+    await m.mutations.ensureChat(alice, chatId, "Same instant", []);
+    const at = new Date();
+    const row = (id: string, role: "user" | "assistant") => ({
+      id,
+      chatId,
+      userId: alice,
+      role,
+      parts: [{ type: "text" as const, text: role }],
+      createdAt: at,
+    });
+    await m.db.insert(m.schema.message).values(row(questionId, "user"));
+    await m.db.insert(m.schema.message).values(row(randomUUID(), "assistant"));
+    const seq = await m.mutations.saveUserMessage(alice, chatId, {
+      id: questionId,
+      parts: [{ type: "text", text: "user" }],
+    });
+
+    await m.mutations.deleteMessagesAfter(alice, chatId, seq!);
+
+    const left = await m.queries.listMessages(alice, chatId);
+    expect(left.map((message) => message.id)).toEqual([questionId]);
   });
 });
 

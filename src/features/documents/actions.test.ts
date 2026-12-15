@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   resetForRetry: vi.fn(),
   deleteDocument: vi.fn(),
   indexDocument: vi.fn(),
-  peekRateLimit: vi.fn(),
+  peekUpload: vi.fn(),
   consumeRateLimit: vi.fn(),
   findByContentHash: vi.fn(),
 }));
@@ -24,7 +24,7 @@ vi.mock("@/server/blob", () => ({
 }));
 vi.mock("@/server/ingest/index-document", () => ({ indexDocument: mocks.indexDocument }));
 vi.mock("@/server/rate-limit", () => ({
-  peekRateLimit: mocks.peekRateLimit,
+  peekUpload: mocks.peekUpload,
   consumeRateLimit: mocks.consumeRateLimit,
 }));
 vi.mock("./queries", () => ({
@@ -107,9 +107,18 @@ describe("registerDocument", () => {
   });
 
   it("refuses when the locked insert finds the last slot taken (a race)", async () => {
-    mocks.createDocument.mockResolvedValue({ ok: false, max: 3 });
+    mocks.createDocument.mockResolvedValue({ ok: false, limit: documentLimit.limit });
 
     expect(await registerDocument(input())).toEqual(documentLimit);
+    expect(mocks.deleteBlob).toHaveBeenCalledWith(input().blobPathname);
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("refuses once the day's uploads are used, deletes the file and reads nothing", async () => {
+    const limit = { code: "UPLOADS_PER_DAY", max: 10 };
+    mocks.createDocument.mockResolvedValue({ ok: false, limit });
+
+    expect(await registerDocument(input())).toMatchObject({ ok: false, limit });
     expect(mocks.deleteBlob).toHaveBeenCalledWith(input().blobPathname);
     expect(mocks.after).not.toHaveBeenCalled();
   });
@@ -159,7 +168,7 @@ describe("registerDocument", () => {
         sizeBytes: 2048,
         blobPathname: input().blobPathname,
       },
-      3,
+      { maxDocuments: 3, uploadsPerDay: 10 },
     );
     expect(mocks.indexDocument).not.toHaveBeenCalled();
     expect(mocks.after).toHaveBeenCalledTimes(1);
@@ -253,10 +262,10 @@ describe("uploadLimitReason", () => {
 
   it("explains a refused upload without counting one", async () => {
     const failure = { code: "RATE_LIMITED", bucket: "upload", max: 20, retryAfterSeconds: 300 };
-    mocks.peekRateLimit.mockResolvedValue({ ok: false, failure });
+    mocks.peekUpload.mockResolvedValue({ ok: false, failure });
 
     expect(await uploadLimitReason({})).toEqual({ ok: true, data: failure });
-    expect(mocks.peekRateLimit).toHaveBeenCalledWith(alice, "upload");
+    expect(mocks.peekUpload).toHaveBeenCalledWith(alice);
   });
 
   it("names the document limit first", async () => {
@@ -269,7 +278,7 @@ describe("uploadLimitReason", () => {
   });
 
   it("is null when uploads are allowed", async () => {
-    mocks.peekRateLimit.mockResolvedValue({ ok: true });
+    mocks.peekUpload.mockResolvedValue({ ok: true });
 
     expect(await uploadLimitReason({})).toEqual({ ok: true, data: null });
   });

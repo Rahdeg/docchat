@@ -195,7 +195,8 @@ export function streamAnswer({
     timeout: ANSWER_TIMEOUT,
     experimental_transform: citationTransform(filter),
     onEnd: ({ totalUsage }) => record("complete", totalUsage),
-    onAbort: () => record("stopped"),
+    // The user pressed Stop, or the time limit ran out.
+    onAbort: () => record(abortSignal?.aborted ? "stopped" : "failed"),
     // A request that failed before writing anything costs nothing and isn't counted.
     onError: ({ error }) => {
       console.error("Answer generation failed", error);

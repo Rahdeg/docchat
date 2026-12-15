@@ -139,6 +139,19 @@ test("answers the rent question with a citation, and the source shows the highli
   expect(file.headers()["content-type"]).toBe("application/pdf");
   expect(file.headers()["cache-control"]).toBe("private, no-cache");
 
+  // "Try again" replaces the answer and keeps the question, after a reload too.
+  const question = page
+    .getByRole("main")
+    .getByText("How much is the rent per calendar month?", { exact: true })
+    .last();
+  const answered = page.waitForResponse((response) => response.url().endsWith("/api/chat"));
+  await page.getByRole("button", { name: "Try again" }).click();
+  await (await answered).finished();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible({ timeout: 60_000 });
+  await page.reload();
+  await expect(chip).toBeVisible();
+  await expect(question).toBeVisible();
+
   expect(violations()).toEqual([]);
 });
 

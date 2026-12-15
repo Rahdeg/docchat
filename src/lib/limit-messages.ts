@@ -15,6 +15,8 @@ export const limitFailureSchema = z.discriminatedUnion("code", [
     fileName: z.string(),
   }),
   z.object({ code: z.literal("TOO_MANY_PAGES"), max: z.number(), pages: z.number() }),
+  z.object({ code: z.literal("TEXT_TOO_LONG"), max: z.number(), chars: z.number() }),
+  z.object({ code: z.literal("UPLOADS_PER_DAY"), max: z.number() }),
   z.object({ code: z.literal("DUPLICATE_DOCUMENT"), existingName: z.string() }),
   z.object({ code: z.literal("QUESTION_TOO_LONG"), max: z.number() }),
   z.object({
@@ -56,6 +58,9 @@ function megabytes(bytes: number): string {
   return `${tenths % 10 === 0 ? tenths / 10 : (tenths / 10).toFixed(1)} MB`;
 }
 
+// 410000 -> "410,000", the same in every browser and on the server.
+const thousands = (n: number) => n.toLocaleString("en-GB");
+
 export function limitMessage(failure: LimitFailure): string {
   switch (failure.code) {
     case "DOCUMENT_LIMIT":
@@ -64,6 +69,10 @@ export function limitMessage(failure: LimitFailure): string {
       return `${failure.fileName} is ${megabytes(failure.sizeBytes)}. The free limit is ${failure.maxMb} MB per file.`;
     case "TOO_MANY_PAGES":
       return `This PDF has ${failure.pages} pages. The free limit is ${failure.max}.`;
+    case "TEXT_TOO_LONG":
+      return `This file has ${thousands(failure.chars)} characters. The free limit is ${thousands(failure.max)}.`;
+    case "UPLOADS_PER_DAY":
+      return `You've used today's ${failure.max} uploads. They reset at ${DAILY_RESET}. Deleting a document doesn't give one back.`;
     case "DUPLICATE_DOCUMENT":
       return `You already have this file as "${failure.existingName}".`;
     case "QUESTION_TOO_LONG":

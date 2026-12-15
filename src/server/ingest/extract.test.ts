@@ -47,6 +47,22 @@ describe("extractPages", () => {
     expect(await extractPages(text, "md")).toEqual(["# Notes\n\nLine one.\nLine two."]);
   });
 
+  it.each(["md", "txt"] as const)(
+    "stops a %s file over the character limit, with the real numbers",
+    async (kind) => {
+      const onPage = vi.fn();
+      const bytes = new TextEncoder().encode("a".repeat(410_000));
+
+      await expect(extractPages(bytes, kind, { onPage, maxTextChars: 150_000 })).rejects.toEqual(
+        new IndexingError("This file has 410,000 characters. The free limit is 150,000."),
+      );
+      expect(onPage).not.toHaveBeenCalled();
+      // At the limit is fine.
+      const atLimit = new TextEncoder().encode("a".repeat(150_000));
+      expect(await extractPages(atLimit, kind, { maxTextChars: 150_000 })).toHaveLength(1);
+    },
+  );
+
   it("rejects text that isn't UTF-8", async () => {
     await expect(extractPages(new Uint8Array([0xff, 0xfe, 0x41]), "txt")).rejects.toEqual(
       new IndexingError(messages.notUtf8),

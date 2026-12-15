@@ -8,6 +8,8 @@ export type UploadLimits = {
   // Null: no document limit (UNLIMITED_USER_IDS).
   maxDocuments: number | null;
   maxFileBytes: number;
+  // Characters in a Markdown or text file.
+  maxTextChars: number;
 };
 
 // How many leading bytes the type sniffer needs.
@@ -68,6 +70,17 @@ export function fileTooLarge(fileName: string, sizeBytes: number, maxFileBytes: 
     maxMb: Math.round(maxFileBytes / (1024 * 1024)),
     sizeBytes,
     fileName,
+  } as const satisfies LimitFailure;
+}
+
+// Whether a Markdown or text file holds more than one document may. `text` is the decoded file,
+// as it is: the browser (before uploading) and indexDocument (before embedding) count the same.
+export function textTooLong(text: string, maxTextChars: number) {
+  if (text.length <= maxTextChars) return null;
+  return {
+    code: "TEXT_TOO_LONG",
+    max: maxTextChars,
+    chars: text.length,
   } as const satisfies LimitFailure;
 }
 

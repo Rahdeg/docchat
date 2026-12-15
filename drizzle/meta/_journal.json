@@ -78,6 +78,13 @@
       "when": 1794660244845,
       "tag": "0010_launch_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797316944377,
+      "tag": "0011_message_seq_and_upload_counter",
+      "breakpoints": true
     }
   ]
 }

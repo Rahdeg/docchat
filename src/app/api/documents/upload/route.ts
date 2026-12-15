@@ -7,7 +7,7 @@ import { fileKinds } from "@/features/documents/upload-rules";
 import { env } from "@/lib/env";
 import { limitMessage, type LimitFailure } from "@/lib/limit-messages";
 import { LIMITS } from "@/lib/limits";
-import { consumeRateLimit } from "@/server/rate-limit";
+import { consumeUploadToken } from "@/server/rate-limit";
 
 // Issues short-lived tokens so the browser can upload straight to the private Blob store
 // (Vercel functions cap request bodies at 4.5 MB). Registration happens afterwards in the
@@ -53,8 +53,8 @@ export async function POST(request: Request): Promise<Response> {
           if (check.limit) throw new UploadLimited(check.limit);
           throw new UploadRejected(check.error);
         }
-        // One token per file (uploadsPerHour, src/lib/limits.ts).
-        const limit = await consumeRateLimit(userId, "upload");
+        // One token per file (uploadsPerHour), while the day has uploads left (UPLOADS_PER_DAY).
+        const limit = await consumeUploadToken(userId);
         if (!limit.ok) throw new UploadLimited(limit.failure);
         return {
           allowedContentTypes: [fileKinds[check.kind].mimeType],

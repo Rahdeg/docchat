@@ -49,7 +49,7 @@ export async function listMessages(userId: string, chatId: string): Promise<Chat
     .select()
     .from(message)
     .where(and(eq(message.userId, userId), eq(message.chatId, chatId)))
-    .orderBy(asc(message.createdAt), asc(message.id));
+    .orderBy(asc(message.seq));
 
   const messages = rows.flatMap((row) =>
     row.role === "user" || row.role === "assistant"

@@ -77,8 +77,10 @@ export async function indexDocument(
 
     let lastWrite = 0;
     const pages = await extractPages(bytes, kind, {
-      // Applies to everyone: it keeps one document within the indexing run's 300 s.
+      // Apply to everyone: they keep one document within the indexing run's 300 s, and bound
+      // what embedding it costs.
       maxPages: LIMITS.maxPages,
+      maxTextChars: LIMITS.maxTextChars,
       onPage: async (pagesRead, pageCount) => {
         const now = Date.now();
         if (pagesRead > 1 && pagesRead < pageCount && now - lastWrite < PROGRESS_INTERVAL_MS) {

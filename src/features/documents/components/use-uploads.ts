@@ -17,6 +17,7 @@ import {
   type FileKind,
   fileKinds,
   SNIFF_BYTES,
+  textTooLong,
   type UploadLimits,
 } from "../upload-rules";
 
@@ -119,7 +120,7 @@ export function useUploads({
         if (controller.signal.aborted) return;
         console.error(error);
         // The token route's reason doesn't survive the Blob client: ask whether it was a limit
-        // (documents or the upload rate), and otherwise keep this general.
+        // (documents, uploads a day or the upload rate), and otherwise keep this general.
         const limited = await uploadLimitReason({}).catch(() => null);
         const failure = limited?.ok ? limited.data : null;
         if (failure) {
@@ -169,6 +170,14 @@ export function useUploads({
         const head = new Uint8Array(await file.slice(0, SNIFF_BYTES).arrayBuffer());
         if (!contentMatchesKind(check.kind, head)) {
           toast.error(contentMismatchMessage(file.name, check.kind));
+          continue;
+        }
+        // Text files have no pages to count, so their length is limited instead. The server counts
+        // again before reading the file into the library.
+        const tooLong =
+          check.kind === "pdf" ? null : textTooLong(await file.text(), limits.maxTextChars);
+        if (tooLong) {
+          showLimitToast(tooLong);
           continue;
         }
         // A file the user already has (or picked twice): say so instead of uploading it. The

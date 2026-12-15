@@ -2,8 +2,11 @@ import "server-only";
 
 import { and, count, eq, ne, or, sql } from "drizzle-orm";
 
+import type { LimitFailure } from "@/lib/limit-messages";
 import { db } from "@/server/db";
 import { document, type Document, type NewDocument } from "@/server/db/schema";
+
+import { countUpload } from "@/server/rate-limit";
 
 import { isStuck } from "./queries";
 
@@ -11,17 +14,21 @@ import { isStuck } from "./queries";
 
 type NewUpload = Pick<NewDocument, "name" | "mimeType" | "sizeBytes" | "blobPathname">;
 
-export type CreateResult = { ok: true; document: Document } | { ok: false; max: number };
+export type CreateResult = { ok: true; document: Document } | { ok: false; limit: LimitFailure };
 
-// Inserts an uploaded document, if the user is under `maxDocuments` (null: no limit). Counting
-// and inserting happen under a per-user advisory lock (released at commit), so two uploads at
-// the same moment are counted one after the other: at 2 of 3, one gets the last slot and the
-// other is refused. Registering the same Blob path twice (a double submit) returns the
-// existing row instead, without counting it again.
+// Both null for an unlimited user.
+export type CreateLimits = { maxDocuments: number | null; uploadsPerDay: number | null };
+
+// Inserts an uploaded document, if the user is under `maxDocuments` and has some of today's
+// `uploadsPerDay` left. Counting and inserting happen under a per-user advisory lock (released
+// at commit), so two uploads at the same moment are counted one after the other: at 2 of 3, one
+// gets the last slot and the other is refused. Deleting the document frees its slot but doesn't
+// give the day's upload back. Registering the same Blob path twice (a double submit) returns
+// the existing row instead, without counting it again.
 export async function createDocument(
   userId: string,
   values: NewUpload,
-  maxDocuments: number | null,
+  { maxDocuments, uploadsPerDay }: CreateLimits,
 ): Promise<CreateResult> {
   return db.transaction(async (tx) => {
     await tx.execute(
@@ -39,7 +46,13 @@ export async function createDocument(
         .select({ n: count() })
         .from(document)
         .where(eq(document.userId, userId));
-      if ((row?.n ?? 0) >= maxDocuments) return { ok: false, max: maxDocuments };
+      if ((row?.n ?? 0) >= maxDocuments) {
+        return { ok: false, limit: { code: "DOCUMENT_LIMIT", max: maxDocuments } };
+      }
+    }
+    if (uploadsPerDay !== null) {
+      const limit = await countUpload(tx, userId, uploadsPerDay);
+      if (limit) return { ok: false, limit };
     }
 
     const [created] = await tx

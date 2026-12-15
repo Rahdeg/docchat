@@ -55,7 +55,8 @@ export function LibraryEmpty({
               </Button>
             </div>
             <p className="text-[13px] text-muted-foreground">
-              Up to {mb} MB and {limits.maxPages} pages each
+              Up to {mb} MB and {limits.maxPages} pages each (
+              {limits.maxTextChars.toLocaleString("en-GB")} characters for text files)
               {limits.maxDocuments === null ? "" : `, ${limits.maxDocuments} documents in total`}.
               Scanned PDFs aren&apos;t supported yet.
             </p>

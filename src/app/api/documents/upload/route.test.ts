@@ -4,14 +4,14 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   countDocuments: vi.fn(),
   handleUpload: vi.fn(),
-  consumeRateLimit: vi.fn(),
+  consumeUploadToken: vi.fn(),
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: mocks.auth }));
 vi.mock("@/features/documents/queries", () => ({ countDocuments: mocks.countDocuments }));
 // Stand-in for the SDK: run the route's onBeforeGenerateToken and return what it allowed.
 vi.mock("@vercel/blob/client", () => ({ handleUpload: mocks.handleUpload }));
-vi.mock("@/server/rate-limit", () => ({ consumeRateLimit: mocks.consumeRateLimit }));
+vi.mock("@/server/rate-limit", () => ({ consumeUploadToken: mocks.consumeUploadToken }));
 
 const { POST } = await import("./route");
 
@@ -31,7 +31,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.mockResolvedValue({ userId: "user_alice" });
   mocks.countDocuments.mockResolvedValue(0);
-  mocks.consumeRateLimit.mockResolvedValue({ ok: true });
+  mocks.consumeUploadToken.mockResolvedValue({ ok: true });
   mocks.handleUpload.mockImplementation(
     async ({
       body,
@@ -59,20 +59,34 @@ describe("POST /api/documents/upload", () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "That upload doesn't belong to your library." });
     // A refused path doesn't use up an upload.
-    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeUploadToken).not.toHaveBeenCalled();
   });
 
   it("counts each token against the upload limit, and answers 429 once it's used up", async () => {
     const ok = await POST(tokenRequest(`users/user_alice/${uuid}-a.pdf`));
     expect(ok.status).toBe(200);
-    expect(mocks.consumeRateLimit).toHaveBeenCalledWith("user_alice", "upload");
+    expect(mocks.consumeUploadToken).toHaveBeenCalledWith("user_alice");
 
     const failure = { code: "RATE_LIMITED", bucket: "upload", max: 20, retryAfterSeconds: 600 };
-    mocks.consumeRateLimit.mockResolvedValue({ ok: false, failure });
+    mocks.consumeUploadToken.mockResolvedValue({ ok: false, failure });
     const limited = await POST(tokenRequest(`users/user_alice/${uuid}-b.pdf`));
     expect(limited.status).toBe(429);
     expect(await limited.json()).toEqual({
       error: "You've uploaded 20 files in the last hour. You can upload more in 10 minutes.",
+      limit: failure,
+    });
+  });
+
+  it("refuses a token once the day's uploads are used", async () => {
+    const failure = { code: "UPLOADS_PER_DAY", max: 10 };
+    mocks.consumeUploadToken.mockResolvedValue({ ok: false, failure });
+
+    const response = await POST(tokenRequest(`users/user_alice/${uuid}-a.pdf`));
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({
+      error:
+        "You've used today's 10 uploads. They reset at midnight UTC. Deleting a document doesn't give one back.",
       limit: failure,
     });
   });
@@ -93,7 +107,7 @@ describe("POST /api/documents/upload", () => {
       error: "You've reached the free limit of 3 documents. Delete one to upload another.",
       limit: { code: "DOCUMENT_LIMIT", max: 3 },
     });
-    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeUploadToken).not.toHaveBeenCalled();
   });
 
   it("allows only the file's own type, up to 10 MB, without overwriting", async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { limitsFrom } from "@/lib/limits";
 
-import { mcpSteps, questionSteps, windowFailure, windowFor } from "./rate-limit";
+import { mcpSteps, questionSteps, uploadTokenSteps, windowFailure, windowFor } from "./rate-limit";
 
 // The limiter's plan for each request, without a database: which counts a request meets, in
 // which order, and who skips them. rate-limit.integration.test.ts runs them against Postgres.
@@ -80,6 +80,23 @@ describe("mcpSteps", () => {
   it("lets unlimited users skip their own limits, but not the global breaker", () => {
     expect(kinds(mcpSteps(demo, { search: false }, limits))).toEqual([]);
     expect(kinds(mcpSteps(demo, { search: true }, limits))).toEqual(["open:*:question"]);
+  });
+});
+
+describe("uploadTokenSteps", () => {
+  it("checks the day's uploads without counting one, then counts the hour's token", () => {
+    expect(kinds(uploadTokenSteps(alice, limits))).toEqual([
+      "open:user_alice:upload",
+      "window:upload",
+    ]);
+    expect(uploadTokenSteps(alice, limits)[0]).toMatchObject({
+      max: 10,
+      failure: { code: "UPLOADS_PER_DAY", max: 10 },
+    });
+  });
+
+  it("lets unlimited users skip both", () => {
+    expect(uploadTokenSteps(demo, limits)).toEqual([]);
   });
 });
 
