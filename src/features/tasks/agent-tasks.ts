@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, inArray, lte } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 
 import {
   MAX_PROPOSED_TASKS,
@@ -104,7 +104,7 @@ export async function answerProposal(
           eq(message.userId, userId),
           eq(message.chatId, chatId),
           eq(message.role, "user"),
-          lte(message.createdAt, row.createdAt),
+          lt(message.seq, row.seq),
         ),
       );
     const checked = checkProposal({

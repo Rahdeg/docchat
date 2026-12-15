@@ -1,7 +1,7 @@
 import "server-only";
 
 import { sql } from "drizzle-orm";
-import { index, jsonb, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import { bigint, index, jsonb, pgTable, text, uuid } from "drizzle-orm/pg-core";
 
 import { createdAt, id, updatedAt, userId } from "./columns";
 import type { ChatMessagePart } from "@/features/chat/message";
@@ -46,10 +46,14 @@ export const message = pgTable(
     // The user's thumbs up or down on an answer.
     feedback: messageFeedback("feedback"),
     createdAt: createdAt(),
+    // The order messages were saved in. A chat is read, and "after this question" decided, by
+    // this and never by created_at: Postgres keeps microseconds and a JavaScript Date only
+    // milliseconds, so a timestamp that has been through the server no longer equals its row's.
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
   },
   (t) => [
     index("message_user_id_idx").on(t.userId),
-    index("message_chat_id_created_at_idx").on(t.chatId, t.createdAt),
+    index("message_chat_id_seq_idx").on(t.chatId, t.seq),
   ],
 );
 

@@ -34,19 +34,20 @@ export async function ensureChat(
 }
 
 // Saves the user's question as soon as it arrives. Sending the same message again ("Try again"
-// resends the last question) keeps the stored one. Returns when it was stored.
+// resends the last question) keeps the stored one. Returns its place in the order messages were
+// saved (message.seq), or null when the id is already a message somewhere else.
 export async function saveUserMessage(
   userId: string,
   chatId: string,
   question: Pick<ChatUIMessage, "id" | "parts">,
-): Promise<Date | null> {
+): Promise<number | null> {
   return db.transaction(async (tx) => {
     await tx
       .insert(message)
       .values({ id: question.id, chatId, userId, role: "user", parts: question.parts })
       .onConflictDoNothing({ target: message.id });
     const [stored] = await tx
-      .select({ createdAt: message.createdAt })
+      .select({ seq: message.seq })
       .from(message)
       .where(
         and(eq(message.userId, userId), eq(message.chatId, chatId), eq(message.id, question.id)),
@@ -57,21 +58,22 @@ export async function saveUserMessage(
       .update(chat)
       .set({ updatedAt: new Date() })
       .where(and(eq(chat.userId, userId), eq(chat.id, chatId)));
-    return stored?.createdAt ?? null;
+    return stored?.seq ?? null;
   });
 }
 
-// "Try again": removes the answers (and anything else) after the question being answered again.
+// "Try again": removes the answers (and anything else) saved after the question being answered
+// again. `seq` is the question's own, from saveUserMessage. Compared by that, never by time: a
+// timestamp loses its microseconds on the way through JavaScript, and the question then counts
+// as later than itself and is deleted too.
 export async function deleteMessagesAfter(
   userId: string,
   chatId: string,
-  after: Date,
+  seq: number,
 ): Promise<void> {
   await db
     .delete(message)
-    .where(
-      and(eq(message.userId, userId), eq(message.chatId, chatId), gt(message.createdAt, after)),
-    );
+    .where(and(eq(message.userId, userId), eq(message.chatId, chatId), gt(message.seq, seq)));
 }
 
 // Saves an answer when its stream ends, with what was generated so far if it was stopped or

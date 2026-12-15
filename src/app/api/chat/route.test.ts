@@ -188,7 +188,7 @@ beforeEach(() => {
   mocks.consumeQuestion.mockResolvedValue({ ok: true, questionsLeft: 29, reservation });
   mocks.releaseReservation.mockResolvedValue(undefined);
   mocks.ensureChat.mockResolvedValue({ id: chatId, userId: alice, title: "Rent" });
-  mocks.saveUserMessage.mockResolvedValue(new Date("2026-10-28T10:00:00Z"));
+  mocks.saveUserMessage.mockResolvedValue(7);
   mocks.listMessages.mockResolvedValue([]);
   mocks.listReadyDocuments.mockResolvedValue([
     { id: "11111111-1111-4111-8111-111111111111", name: "Tenancy agreement.pdf" },
@@ -554,12 +554,11 @@ describe("POST /api/chat", () => {
   });
 
   it("on Try again, replaces the answers after the question", async () => {
-    const askedAt = new Date("2026-10-28T10:00:00Z");
-    mocks.saveUserMessage.mockResolvedValue(askedAt);
+    mocks.saveUserMessage.mockResolvedValue(42);
 
     await chunks(await post(body({ trigger: "regenerate-message" })));
 
-    expect(mocks.deleteMessagesAfter).toHaveBeenCalledWith(alice, chatId, askedAt);
+    expect(mocks.deleteMessagesAfter).toHaveBeenCalledWith(alice, chatId, 42);
   });
 
   it("searches a follow-up that reads as standalone as asked, without a rewrite call", async () => {

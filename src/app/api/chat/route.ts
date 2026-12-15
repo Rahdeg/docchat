@@ -140,10 +140,10 @@ async function answerQuestion(
   const chat = await ensureChat(userId, chatId, chatTitle(question.data), scope);
   if (!chat) return fail(404, "This chat doesn't exist.");
 
-  const askedAt = await saveUserMessage(userId, chatId, userMessage);
-  if (!askedAt) return fail(404, "This chat doesn't exist.");
+  const seq = await saveUserMessage(userId, chatId, userMessage);
+  if (seq === null) return fail(404, "This chat doesn't exist.");
   // A new question is already the last message; "Try again" drops the answer being replaced.
-  if (trigger === "regenerate-message") await deleteMessagesAfter(userId, chatId, askedAt);
+  if (trigger === "regenerate-message") await deleteMessagesAfter(userId, chatId, seq);
 
   const stored = await listMessages(userId, chatId);
   const index = stored.findIndex((m) => m.id === userMessage.id);

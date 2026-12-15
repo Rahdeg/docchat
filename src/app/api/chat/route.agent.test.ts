@@ -223,7 +223,7 @@ beforeEach(() => {
   mocks.releaseReservation.mockResolvedValue(undefined);
   mocks.ensureChat.mockResolvedValue({ id: chatId, userId: alice, title: "Move in" });
   mocks.getChat.mockResolvedValue({ id: chatId, userId: alice, title: "Move in" });
-  mocks.saveUserMessage.mockResolvedValue(new Date("2026-11-03T10:00:00Z"));
+  mocks.saveUserMessage.mockResolvedValue(7);
   mocks.listMessages.mockResolvedValue([]);
   mocks.listReadyDocuments.mockResolvedValue([
     { id: tenancyId, name: "Tenancy agreement.pdf" },
