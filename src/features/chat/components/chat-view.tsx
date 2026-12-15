@@ -39,6 +39,7 @@ import { QUERY_MIN_CHARS } from "../find-rules";
 import {
   chatTitle,
   AI_LIMIT_MESSAGE,
+  TIMEOUT_MESSAGE,
   messageText,
   proposalOf,
   type ChatUIMessage,
@@ -187,6 +188,8 @@ export function ChatView({
         });
         return;
       }
+      // The answer ran out of time. What it wrote, if anything, stays with its "Try again".
+      if (failure.message === TIMEOUT_MESSAGE) toast.error(TIMEOUT_MESSAGE, { id: "chat-timeout" });
       // An approval the server refused (out of date, already answered): the card asks again.
       setMessages((all) => {
         const answered = answeredApproval(all);

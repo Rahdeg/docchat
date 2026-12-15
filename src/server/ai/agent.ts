@@ -227,7 +227,7 @@ export function streamAgent({
     onEnd: () => logRun("complete"),
     onAbort: () => {
       if (stepOpen) void record();
-      logRun("stopped");
+      logRun(abortSignal?.aborted ? "stopped" : "failed");
     },
     // A step that failed before writing anything costs nothing and isn't counted.
     onError: ({ error }) => {

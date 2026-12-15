@@ -23,6 +23,7 @@ import { QUERY_MIN_CHARS } from "@/features/chat/find-rules";
 import {
   chatTitle,
   AI_LIMIT_MESSAGE,
+  TIMEOUT_MESSAGE,
   messageText,
   type ChatMessagePart,
   type ChatMetadata,
@@ -51,10 +52,10 @@ import {
 } from "@/server/ai/answer";
 import { limitMessage, type LimitFailure } from "@/lib/limit-messages";
 import { LIMITS } from "@/lib/limits";
-import { isQuotaError } from "@/server/ai/call-model";
+import { isQuotaError, isTimeoutError } from "@/server/ai/call-model";
 import { log } from "@/server/log";
 import { identifyUser, reportError } from "@/server/monitoring";
-import { consumeQuestion, releaseReservation } from "@/server/rate-limit";
+import { consumeQuestion, releaseReservation, type Reservation } from "@/server/rate-limit";
 
 // Answers a question in a chat, streaming the answer with its sources and citations
 // (docs/adr/0006). A route handler rather than a Server Action because it streams.
@@ -63,9 +64,10 @@ import { consumeQuestion, releaseReservation } from "@/server/rate-limit";
 // tools and may propose tasks for the user to approve (docs/adr/0007). The user's "Add" or
 // "Cancel" comes back here too, as an approval request: no model call, just the decision.
 //
-// The answer is cut off after 100 s (src/server/ai/answer.ts, agent.ts); this leaves room for
-// the search and saving.
-export const maxDuration = 120;
+// The answer is cut off after 105 s (src/server/ai/answer.ts, agent.ts), and a follow-up's
+// rewrite before it after 30 s; this leaves room for both, the search and saving. If the
+// platform stopped the function first, the question could never be given back.
+export const maxDuration = 180;
 
 const questionSchema = z.string().trim().min(QUERY_MIN_CHARS);
 
@@ -102,7 +104,6 @@ async function answerQuestion(
   body: z.output<typeof questionRequestSchema>,
   signal: AbortSignal,
 ) {
-  const { chatId, trigger } = body;
   const question = questionSchema.safeParse(messageText(body.message));
   if (!question.success) {
     return fail(400, `Ask with at least ${QUERY_MIN_CHARS} characters.`);
@@ -122,11 +123,73 @@ async function answerQuestion(
 
   // Before any model call or embedding, and before anything is saved: the user's minute and
   // day, a task request's daily allowance, and the global breaker (docs/adr/0010). Held up
-  // front, so concurrent requests can't all slip in under a limit, and given back in onEnd if
-  // the answer never starts streaming (the model failed or timed out first).
+  // front, so concurrent requests can't all slip in under a limit. Until the stream starts, any
+  // way out (a 404, a database error) gives the question back here; after that, the stream's
+  // onEnd decides.
   const allowed = await consumeQuestion(userId, { agent: taskMode });
   if (!allowed.ok) return refuse(429, allowed.failure);
-  const { reservation, questionsLeft } = allowed;
+  const held = holdQuestion(allowed.reservation);
+  try {
+    return await streamQuestion({
+      userId,
+      body,
+      userMessage,
+      question: question.data,
+      taskMode,
+      questionsLeft: allowed.questionsLeft,
+      held,
+      signal,
+    });
+  } finally {
+    if (!held.streaming) await held.giveBack();
+  }
+}
+
+type HeldQuestion = {
+  // Set once the response is streaming.
+  streaming: boolean;
+  // Gives back what the question counted. Safe to call twice; never throws.
+  giveBack: () => Promise<void>;
+};
+
+function holdQuestion(reservation: Reservation): HeldQuestion {
+  let givenBack = false;
+  return {
+    streaming: false,
+    async giveBack() {
+      if (givenBack) return;
+      givenBack = true;
+      await releaseReservation(reservation).catch((error: unknown) => {
+        console.error("Couldn't give a question back", error);
+        reportError(error, "chat-release");
+      });
+    },
+  };
+}
+
+type StreamQuestionOptions = {
+  userId: string;
+  body: z.output<typeof questionRequestSchema>;
+  userMessage: ChatUIMessage;
+  question: string;
+  taskMode: boolean;
+  questionsLeft: number | null;
+  held: HeldQuestion;
+  signal: AbortSignal;
+};
+
+// Saves the question and streams its answer.
+async function streamQuestion({
+  userId,
+  body,
+  userMessage,
+  question,
+  taskMode,
+  questionsLeft,
+  held,
+  signal,
+}: StreamQuestionOptions): Promise<Response> {
+  const { chatId, trigger } = body;
 
   // Only the user's ready documents: another user's id, or one being read or removed, is
   // dropped, and nothing left means all documents (src/features/chat/scope.ts).
@@ -137,7 +200,7 @@ async function answerQuestion(
 
   // Creates the chat on its first question and saves the scope on it, so follow-ups and reloads
   // keep it. Another user's chat id is a 404, as if it didn't exist.
-  const chat = await ensureChat(userId, chatId, chatTitle(question.data), scope);
+  const chat = await ensureChat(userId, chatId, chatTitle(question), scope);
   if (!chat) return fail(404, "This chat doesn't exist.");
 
   const seq = await saveUserMessage(userId, chatId, userMessage);
@@ -153,18 +216,20 @@ async function answerQuestion(
   let passages: PassageData[] = [];
   let answer: AnswerStream | null = null;
   let agent: AgentStream | null = null;
-  // "quota": the provider refused for quota, and the answer isn't saved.
-  let failure: "quota" | "error" | null = null;
+  // "quota": the provider refused for quota, and the answer isn't saved. "timeout": our own time
+  // limit ran out.
+  let failure: "quota" | "timeout" | "error" | null = null;
   // The model has begun its answer: text, or (task mode) a tool call. From here the question
-  // counts, however the answer ends.
+  // counts, even if the user presses Stop, unless the answer then times out.
   let answerStarted = false;
+  const counts = () => failure === null || (answerStarted && failure !== "timeout");
   // Sent with the finish, not the start: a question given back never shows as used.
   const done = { status: "complete" as const, questionsLeft };
   function failWith(error: unknown): string {
     if (isQuotaError(error)) {
       if (failure !== "quota") log("quota.hit", { userId, limit: "provider" }, "warn");
       failure = "quota";
-    } else failure ??= "error";
+    } else failure ??= isTimeoutError(error) ? "timeout" : "error";
     return errorMessage(error);
   }
 
@@ -174,13 +239,13 @@ async function answerQuestion(
       writer.write({ type: "start", messageId });
 
       // A question about DocChat itself: one canned line, no search and no model call.
-      if (isAboutDocChat(question.data)) {
+      if (isAboutDocChat(question)) {
         writeText(writer, ABOUT_ANSWER);
         writer.write({ type: "finish", messageMetadata: done });
         return;
       }
 
-      const query = await rewriteQuery(userId, history, question.data);
+      const query = await rewriteQuery(userId, history, question);
       passages = await findAnswerPassages({
         userId,
         query,
@@ -218,7 +283,7 @@ async function answerQuestion(
       if (taskMode) {
         agent = streamAgent({
           userId,
-          question: question.data,
+          question,
           history,
           passages,
           documents: ready.map((d) => ({ id: d.id, name: d.name })),
@@ -244,7 +309,7 @@ async function answerQuestion(
       } else {
         answer = streamAnswer({
           userId,
-          question: question.data,
+          question,
           history,
           passages,
           abortSignal: signal,
@@ -264,7 +329,12 @@ async function answerQuestion(
         const { done: ended, value } = await reader.read();
         if (ended) break;
         if (!answerStarted && startsAnswer(value)) answerStarted = true;
-        writer.write(value);
+        // The SDK reports its own timeout as an abort, like the user pressing Stop. Only the
+        // user's is one: a timeout is a failure, shown as an error.
+        if (value.type === "abort" && !signal.aborted) {
+          const timeout = new DOMException(value.reason ?? "Timed out", "TimeoutError");
+          writer.write({ type: "error", errorText: failWith(timeout) });
+        } else writer.write(value);
       }
 
       if (signal.aborted || failure === "quota") return;
@@ -275,7 +345,7 @@ async function answerQuestion(
         type: "finish",
         messageMetadata: {
           status: failure ? "failed" : "complete",
-          questionsLeft,
+          ...(counts() ? { questionsLeft } : {}),
         } satisfies ChatMetadata,
       });
     },
@@ -289,13 +359,8 @@ async function answerQuestion(
     // provider refused for quota isn't saved: the question stays, to ask again tomorrow, and
     // nothing the agent proposed survives.
     async onEnd({ responseMessage, isAborted, isCancelled, outcome }) {
-      // Failed or timed out before the model wrote anything: the question doesn't count.
-      if (failure && !answerStarted) {
-        await releaseReservation(reservation).catch((error: unknown) => {
-          console.error(`Couldn't release the question for answer ${messageId}`, error);
-          reportError(error, "chat-release");
-        });
-      }
+      // Failed before the model wrote anything, or timed out: the question doesn't count.
+      if (!counts()) await held.giveBack();
       if (failure === "quota") {
         console.warn(`Answer ${messageId} not saved: the AI provider refused for quota`);
         return;
@@ -322,7 +387,9 @@ async function answerQuestion(
     },
   });
 
-  return createUIMessageStreamResponse({ stream, consumeSseStream: consumeStream });
+  const response = createUIMessageStreamResponse({ stream, consumeSseStream: consumeStream });
+  held.streaming = true;
+  return response;
 }
 
 // "Add N tasks" or "Cancel" on the last answer's proposal. answerProposal checks it and saves
@@ -492,6 +559,7 @@ function citationsChunk(citations: Citation[], final: boolean): InferUIMessageCh
 
 function errorMessage(error: unknown): string {
   if (isQuotaError(error)) return AI_LIMIT_MESSAGE;
+  if (isTimeoutError(error)) return TIMEOUT_MESSAGE;
   return "Something went wrong while writing the answer. Try again.";
 }
 

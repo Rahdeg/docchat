@@ -156,6 +156,9 @@ export function proposalOf(
 export const AI_LIMIT_MESSAGE =
   "DocChat's AI service is busy right now. Try again in a few minutes.";
 
+// Shown when the answer was cut off by our own time limit. The question is given back.
+export const TIMEOUT_MESSAGE = "That took too long, so it wasn't counted. Try again.";
+
 // Chat titles: the first question, cut at a word to about 60 characters. No model call.
 export const TITLE_MAX_CHARS = 60;
 
