@@ -12,7 +12,8 @@ import { env } from "./env";
 // refusals carry their numbers in the LimitFailure (src/lib/limit-messages.ts).
 //
 // Enforced by src/server/rate-limit.ts (windows and daily counters in Postgres), the upload
-// routes and registerDocument (documents, file size), indexDocument (pages, duplicates),
+// routes and registerDocument (documents, uploads a day, file size), indexDocument (pages,
+// characters, duplicates),
 // POST /api/chat (questions, agent runs, question length) and the MCP server (tool calls,
 // searches).
 
@@ -28,6 +29,12 @@ const limitsSchema = z.object({
   MAX_FILE_MB: count(10),
   // Pages read from one PDF. Longer ones stop before anything is embedded.
   MAX_PAGES_PER_DOCUMENT: count(50),
+  // Characters read from one Markdown or text file, which has no pages to count: about what 50
+  // full pages hold. Longer ones stop before anything is embedded.
+  MAX_TEXT_CHARS: count(150_000),
+  // Documents one user can add per UTC day. Each is embedded, and deleting one doesn't give it
+  // back, so deleting and uploading again can't run up the bill.
+  UPLOADS_PER_DAY: count(10),
   // Questions one user can ask on /chat: a sliding minute, and a UTC day.
   QUESTIONS_PER_MINUTE: count(5),
   QUESTIONS_PER_DAY: count(30),
@@ -52,8 +59,8 @@ const limitsSchema = z.object({
   MCP_SEARCHES_PER_DAY: count(200),
   // "Try again" on a document that failed or stopped: each one embeds the document again.
   REINDEX_PER_HOUR: count(10),
-  // Clerk user ids that skip every per-user count (documents, questions, agent runs, MCP
-  // searches, rate limits). Input limits (file size, pages, question length) and the global
+  // Clerk user ids that skip every per-user count (documents, uploads, questions, agent
+  // runs, MCP searches, rate limits). Input limits (file size, pages, characters, question length) and the global
   // breaker still apply. Comma-separated.
   UNLIMITED_USER_IDS: z
     .string()
@@ -78,6 +85,8 @@ export function limitsFrom(source: Partial<Record<keyof LimitsEnv, unknown>>) {
     maxFileMb: parsed.MAX_FILE_MB,
     maxFileBytes: parsed.MAX_FILE_MB * 1024 * 1024,
     maxPages: parsed.MAX_PAGES_PER_DOCUMENT,
+    maxTextChars: parsed.MAX_TEXT_CHARS,
+    uploadsPerDay: parsed.UPLOADS_PER_DAY,
     questionsPerMinute: parsed.QUESTIONS_PER_MINUTE,
     questionsPerDay: parsed.QUESTIONS_PER_DAY,
     agentRunsPerDay: parsed.AGENT_RUNS_PER_DAY,
@@ -107,6 +116,8 @@ export const LIMITS: Limits = limitsFrom({
   MAX_DOCUMENTS_PER_USER: env.MAX_DOCUMENTS_PER_USER,
   MAX_FILE_MB: env.MAX_FILE_MB,
   MAX_PAGES_PER_DOCUMENT: env.MAX_PAGES_PER_DOCUMENT,
+  MAX_TEXT_CHARS: env.MAX_TEXT_CHARS,
+  UPLOADS_PER_DAY: env.UPLOADS_PER_DAY,
   QUESTIONS_PER_MINUTE: env.QUESTIONS_PER_MINUTE,
   QUESTIONS_PER_DAY: env.QUESTIONS_PER_DAY,
   AGENT_RUNS_PER_DAY: env.AGENT_RUNS_PER_DAY,
@@ -129,6 +140,11 @@ export function documentLimitFor(userId: string, limits: Limits = LIMITS): numbe
   return isUnlimited(userId, limits) ? null : limits.maxDocuments;
 }
 
+// Documents a user can add per UTC day. Null for an unlimited user.
+export function uploadsPerDayFor(userId: string, limits: Limits = LIMITS): number | null {
+  return isUnlimited(userId, limits) ? null : limits.uploadsPerDay;
+}
+
 // What the Library needs for its own checks and notes (the server checks again).
 export type LibraryLimits = UploadLimits & { maxPages: number };
 
@@ -136,6 +152,7 @@ export function libraryLimits(userId: string): LibraryLimits {
   return {
     maxDocuments: documentLimitFor(userId),
     maxFileBytes: LIMITS.maxFileBytes,
+    maxTextChars: LIMITS.maxTextChars,
     maxPages: LIMITS.maxPages,
   };
 }

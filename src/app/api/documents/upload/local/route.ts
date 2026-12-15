@@ -6,7 +6,7 @@ import { fileKinds, fileTooLarge } from "@/features/documents/upload-rules";
 import { limitMessage, type LimitFailure } from "@/lib/limit-messages";
 import { LIMITS } from "@/lib/limits";
 import { putLocalFile, storageDriver } from "@/server/blob";
-import { consumeRateLimit } from "@/server/rate-limit";
+import { consumeUploadToken } from "@/server/rate-limit";
 
 // Uploads for STORAGE_DRIVER=local, the test double CI's end-to-end tests use instead of Blob
 // (docs/adr/0009). The browser PUTs the file here instead of straight to Blob, and this runs the
@@ -45,7 +45,7 @@ export async function PUT(request: Request): Promise<Response> {
   }
 
   // One per file, like the Blob token route.
-  const limit = await consumeRateLimit(userId, "upload");
+  const limit = await consumeUploadToken(userId);
   if (!limit.ok) return refuse(limit.failure, 429);
 
   const bytes = await readCapped(request, LIMITS.maxFileBytes);

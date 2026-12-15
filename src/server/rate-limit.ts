@@ -3,7 +3,7 @@ import "server-only";
 import { and, count, eq, gte, inArray, lt, sql } from "drizzle-orm";
 
 import type { LimitFailure } from "@/lib/limit-messages";
-import { isUnlimited, LIMITS, type Limits } from "@/lib/limits";
+import { isUnlimited, LIMITS, uploadsPerDayFor, type Limits } from "@/lib/limits";
 import { db } from "@/server/db";
 import {
   GLOBAL_COUNTER_USER,
@@ -61,7 +61,7 @@ export function windowFailure(
     : { code: "RATE_LIMITED", bucket, max, retryAfterSeconds };
 }
 
-type DailyStep = Extract<Step, { type: "daily" }>;
+export type DailyStep = Extract<Step, { type: "daily" }>;
 
 const globalQuestions = (limits: Limits): DailyStep => ({
   type: "daily",
@@ -134,13 +134,34 @@ export function mcpSteps(
   ];
 }
 
+const uploadsToday = (userId: string, max: number): DailyStep => ({
+  type: "daily",
+  subject: userId,
+  kind: "upload",
+  max,
+  failure: { code: "UPLOADS_PER_DAY", max },
+});
+
+// An upload token (one per file): refused while the day's uploads are used up, and counted
+// against the hour's tokens. The day's upload itself is counted when the document is created
+// (countUpload), since that is what gets embedded: a token can be used again once its document
+// is deleted, and an upload that never finishes shouldn't use one up.
+export function uploadTokenSteps(userId: string, limits: Limits = LIMITS): Step[] {
+  const max = uploadsPerDayFor(userId, limits);
+  if (max === null) return [];
+  return [
+    { ...uploadsToday(userId, max), type: "open" },
+    { type: "window", bucket: "upload" },
+  ];
+}
+
 class Refused extends Error {
   constructor(readonly failure: LimitFailure) {
     super(failure.code);
   }
 }
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const secondsAgo = (seconds: number) => sql`now() - make_interval(secs => ${seconds})`;
 const utcToday = sql`(now() at time zone 'UTC')::date`;
@@ -332,7 +353,41 @@ export async function consumeMcpCall(
   return result.ok ? { ok: true } : result;
 }
 
-// One request in a sliding-window bucket (upload tokens, re-reading a document). Unlimited users
+// One upload token.
+export async function consumeUploadToken(userId: string): Promise<RateLimitCheck> {
+  const result = await consumeSteps(userId, uploadTokenSteps(userId));
+  return result.ok ? { ok: true } : result;
+}
+
+// Counts one document added today, inside the transaction that creates it (createDocument), so
+// both happen or neither does. Nothing ever gives it back: not deleting the document, nor a
+// failed reading. Returns the refusal once the day's `max` are used.
+export async function countUpload(
+  tx: Tx,
+  userId: string,
+  max: number,
+): Promise<LimitFailure | null> {
+  try {
+    await consumeDaily(tx, uploadsToday(userId, max));
+    return null;
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    log("quota.hit", { userId, limit: error.failure.code }, "warn");
+    return error.failure;
+  }
+}
+
+// Whether the next upload token would be refused, without counting one: for explaining a
+// failed upload after the fact.
+export async function peekUpload(userId: string): Promise<RateLimitCheck> {
+  const max = uploadsPerDayFor(userId);
+  if (max === null) return { ok: true };
+  const { failure } = uploadsToday(userId, max);
+  if ((await dailyCount(db, userId, "upload")) >= max) return { ok: false, failure };
+  return peekRateLimit(userId, "upload");
+}
+
+// One request in a sliding-window bucket (re-reading a document). Unlimited users
 // aren't counted.
 export async function consumeRateLimit(
   userId: string,
@@ -343,8 +398,7 @@ export async function consumeRateLimit(
   return result.ok ? { ok: true } : result;
 }
 
-// Whether the next request would be refused, without counting one. For explaining a failure
-// after the fact (an upload whose token was refused).
+// Whether the next request in a bucket would be refused, without counting one.
 export async function peekRateLimit(
   userId: string,
   bucket: RateLimitBucket,

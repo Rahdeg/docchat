@@ -20,6 +20,17 @@ describe.skipIf(!process.env.DATABASE_URL)("document limit (integration)", () =>
     blobPathname: `users/${alice}/${randomUUID()}-${name}`,
   });
 
+  // The document limit alone, unless the test sets the day's uploads too.
+  const upTo = (maxDocuments: number | null, uploadsPerDay: number | null = null) => ({
+    maxDocuments,
+    uploadsPerDay,
+  });
+
+  async function clear() {
+    await dbModule.db.delete(schema.document).where(orm.eq(schema.document.userId, alice));
+    await dbModule.db.delete(schema.usageCounter).where(orm.eq(schema.usageCounter.userId, alice));
+  }
+
   async function documentsOf(userId: string) {
     return dbModule.db.$count(schema.document, orm.eq(schema.document.userId, userId));
   }
@@ -31,32 +42,34 @@ describe.skipIf(!process.env.DATABASE_URL)("document limit (integration)", () =>
     orm = await import("drizzle-orm");
   });
 
-  beforeEach(async () => {
-    await dbModule.db.delete(schema.document).where(orm.eq(schema.document.userId, alice));
-  });
+  beforeEach(clear);
 
   afterAll(async () => {
-    await dbModule.db.delete(schema.document).where(orm.eq(schema.document.userId, alice));
+    await clear();
     await dbModule.db.$client.end();
   });
 
   it("lets exactly one of two simultaneous uploads take the last slot", async () => {
-    await mutations.createDocument(alice, upload("one.txt"), 3);
-    await mutations.createDocument(alice, upload("two.txt"), 3);
+    await mutations.createDocument(alice, upload("one.txt"), upTo(3));
+    await mutations.createDocument(alice, upload("two.txt"), upTo(3));
 
     const results = await Promise.all([
-      mutations.createDocument(alice, upload("three-a.txt"), 3),
-      mutations.createDocument(alice, upload("three-b.txt"), 3),
+      mutations.createDocument(alice, upload("three-a.txt"), upTo(3)),
+      mutations.createDocument(alice, upload("three-b.txt"), upTo(3)),
     ]);
 
     expect(results.filter((r) => r.ok)).toHaveLength(1);
-    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, max: 3 }]);
+    expect(results.filter((r) => !r.ok)).toEqual([
+      { ok: false, limit: { code: "DOCUMENT_LIMIT", max: 3 } },
+    ]);
     expect(await documentsOf(alice)).toBe(3);
   });
 
   it("holds under a larger burst too", async () => {
     const results = await Promise.all(
-      Array.from({ length: 8 }, (_, i) => mutations.createDocument(alice, upload(`${i}.txt`), 3)),
+      Array.from({ length: 8 }, (_, i) =>
+        mutations.createDocument(alice, upload(`${i}.txt`), upTo(3)),
+      ),
     );
 
     expect(results.filter((r) => r.ok)).toHaveLength(3);
@@ -64,8 +77,8 @@ describe.skipIf(!process.env.DATABASE_URL)("document limit (integration)", () =>
   });
 
   it("frees a slot when a document is deleted, and counts every state", async () => {
-    const first = await mutations.createDocument(alice, upload("one.txt"), 2);
-    const second = await mutations.createDocument(alice, upload("two.txt"), 2);
+    const first = await mutations.createDocument(alice, upload("one.txt"), upTo(2));
+    const second = await mutations.createDocument(alice, upload("two.txt"), upTo(2));
     if (!first.ok || !second.ok) throw new Error("setup failed");
     // A failed document still takes a slot.
     await dbModule.db
@@ -73,16 +86,16 @@ describe.skipIf(!process.env.DATABASE_URL)("document limit (integration)", () =>
       .set({ status: "failed" })
       .where(orm.eq(schema.document.id, second.document.id));
 
-    expect((await mutations.createDocument(alice, upload("three.txt"), 2)).ok).toBe(false);
+    expect((await mutations.createDocument(alice, upload("three.txt"), upTo(2))).ok).toBe(false);
     await mutations.deleteDocument(alice, first.document.id);
-    expect((await mutations.createDocument(alice, upload("three.txt"), 2)).ok).toBe(true);
+    expect((await mutations.createDocument(alice, upload("three.txt"), upTo(2))).ok).toBe(true);
   });
 
   it("returns the existing row for a double submit, even at the limit", async () => {
     const values = upload("one.txt");
-    const created = await mutations.createDocument(alice, values, 1);
+    const created = await mutations.createDocument(alice, values, upTo(1));
 
-    const again = await mutations.createDocument(alice, values, 1);
+    const again = await mutations.createDocument(alice, values, upTo(1));
 
     expect(again).toEqual(created);
     expect(await documentsOf(alice)).toBe(1);
@@ -90,7 +103,49 @@ describe.skipIf(!process.env.DATABASE_URL)("document limit (integration)", () =>
 
   it("has no limit for an unlimited user (null)", async () => {
     for (let i = 0; i < 5; i += 1) {
-      expect((await mutations.createDocument(alice, upload(`${i}.txt`), null)).ok).toBe(true);
+      expect((await mutations.createDocument(alice, upload(`${i}.txt`), upTo(null))).ok).toBe(true);
     }
+  });
+
+  describe("uploads a day", () => {
+    const usedUp = { ok: false, limit: { code: "UPLOADS_PER_DAY", max: 2 } };
+
+    it("doesn't give one back when the document is deleted", async () => {
+      for (const name of ["one.txt", "two.txt"]) {
+        const created = await mutations.createDocument(alice, upload(name), upTo(3, 2));
+        if (!created.ok) throw new Error("setup failed");
+        await mutations.deleteDocument(alice, created.document.id);
+      }
+      expect(await documentsOf(alice)).toBe(0);
+
+      expect(await mutations.createDocument(alice, upload("three.txt"), upTo(3, 2))).toEqual(
+        usedUp,
+      );
+      expect(await documentsOf(alice)).toBe(0);
+    });
+
+    it("counts a simultaneous burst one at a time", async () => {
+      const results = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          mutations.createDocument(alice, upload(`${i}.txt`), upTo(null, 2)),
+        ),
+      );
+
+      expect(results.filter((r) => r.ok)).toHaveLength(2);
+      expect(await documentsOf(alice)).toBe(2);
+    });
+
+    it("doesn't count a double submit, or an upload the document limit refuses", async () => {
+      const values = upload("one.txt");
+      await mutations.createDocument(alice, values, upTo(1, 2));
+      await mutations.createDocument(alice, values, upTo(1, 2));
+      expect((await mutations.createDocument(alice, upload("two.txt"), upTo(1, 2))).ok).toBe(false);
+
+      // One used so far, so there's room for exactly one more.
+      expect((await mutations.createDocument(alice, upload("two.txt"), upTo(3, 2))).ok).toBe(true);
+      expect(await mutations.createDocument(alice, upload("three.txt"), upTo(3, 2))).toEqual(
+        usedUp,
+      );
+    });
   });
 });

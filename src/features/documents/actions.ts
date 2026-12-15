@@ -5,10 +5,10 @@ import { z } from "zod";
 
 import { ActionError, authedAction, LimitError } from "@/lib/action";
 import type { LimitFailure } from "@/lib/limit-messages";
-import { documentLimitFor, LIMITS } from "@/lib/limits";
+import { documentLimitFor, LIMITS, uploadsPerDayFor } from "@/lib/limits";
 import { deleteBlob, readBlobHead } from "@/server/blob";
 import { indexDocument } from "@/server/ingest/index-document";
-import { consumeRateLimit, peekRateLimit } from "@/server/rate-limit";
+import { consumeRateLimit, peekUpload } from "@/server/rate-limit";
 
 import { createDocument, deleteDocument as deleteDocumentRow, resetForRetry } from "./mutations";
 import { findByContentHash, getDocumentByBlobPathname } from "./queries";
@@ -65,7 +65,8 @@ export const registerDocument = authedAction(registerInput, async (input, { user
     throw new ActionError(contentMismatchMessage(input.name, check.kind));
   }
 
-  // The binding check of the document limit: counted and inserted under a lock.
+  // The binding check of the document limit and the day's uploads: counted and inserted in one
+  // transaction, under a lock.
   const created = await createDocument(
     userId,
     {
@@ -74,11 +75,11 @@ export const registerDocument = authedAction(registerInput, async (input, { user
       sizeBytes: stored.size,
       blobPathname: input.blobPathname,
     },
-    documentLimitFor(userId),
+    { maxDocuments: documentLimitFor(userId), uploadsPerDay: uploadsPerDayFor(userId) },
   );
   if (!created.ok) {
     await deleteQuietly(input.blobPathname);
-    throw new LimitError({ code: "DOCUMENT_LIMIT", max: created.max });
+    throw new LimitError(created.limit);
   }
 
   after(() => indexDocument(userId, created.document.id));
@@ -118,7 +119,7 @@ export const deleteDocument = authedAction(documentIdInput, async ({ id }, { use
   return { name: deleted.name };
 });
 
-// Why an upload failed, when it's a limit (the document limit or the upload rate): the token
+// Why an upload failed, when it's a limit (documents, uploads a day or the upload rate): the token
 // route's refusal doesn't survive the Blob client, so the browser asks afterwards. Counts
 // nothing. Null when uploads are allowed (the failure was something else).
 export const uploadLimitReason = authedAction(
@@ -126,7 +127,7 @@ export const uploadLimitReason = authedAction(
   async (_input, { userId }): Promise<LimitFailure | null> => {
     const documents = await documentLimitReached(userId);
     if (documents) return documents;
-    const check = await peekRateLimit(userId, "upload");
+    const check = await peekUpload(userId);
     return check.ok ? null : check.failure;
   },
 );

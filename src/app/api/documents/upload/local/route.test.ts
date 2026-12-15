@@ -3,14 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   checkUploadPath: vi.fn(),
-  consumeRateLimit: vi.fn(),
+  consumeUploadToken: vi.fn(),
   putLocalFile: vi.fn(),
   driver: { value: "local" as "local" | "blob" },
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: mocks.auth }));
 vi.mock("@/features/documents/upload-policy", () => ({ checkUploadPath: mocks.checkUploadPath }));
-vi.mock("@/server/rate-limit", () => ({ consumeRateLimit: mocks.consumeRateLimit }));
+vi.mock("@/server/rate-limit", () => ({ consumeUploadToken: mocks.consumeUploadToken }));
 vi.mock("@/server/blob", () => ({
   putLocalFile: mocks.putLocalFile,
   get storageDriver() {
@@ -40,7 +40,7 @@ beforeEach(() => {
   mocks.driver.value = "local";
   mocks.auth.mockResolvedValue({ userId: "user_a" });
   mocks.checkUploadPath.mockResolvedValue({ ok: true, kind: "pdf", fileName: "lease.pdf" });
-  mocks.consumeRateLimit.mockResolvedValue({ ok: true });
+  mocks.consumeUploadToken.mockResolvedValue({ ok: true });
 });
 
 describe("PUT /api/documents/upload/local", () => {
@@ -60,7 +60,7 @@ describe("PUT /api/documents/upload/local", () => {
     const response = await call();
     expect(response.status).toBe(200);
     expect(mocks.checkUploadPath).toHaveBeenCalledWith("user_a", pathname);
-    expect(mocks.consumeRateLimit).toHaveBeenCalledWith("user_a", "upload");
+    expect(mocks.consumeUploadToken).toHaveBeenCalledWith("user_a");
     expect(mocks.putLocalFile).toHaveBeenCalledWith(
       pathname,
       new TextEncoder().encode("%PDF-1.7"),
@@ -74,7 +74,7 @@ describe("PUT /api/documents/upload/local", () => {
 
     expect((await call("x", { "content-type": "text/plain" })).status).toBe(400);
 
-    mocks.consumeRateLimit.mockResolvedValueOnce({
+    mocks.consumeUploadToken.mockResolvedValueOnce({
       ok: false,
       failure: { code: "RATE_LIMITED", bucket: "upload", max: 20, retryAfterSeconds: 60 },
     });
@@ -98,7 +98,7 @@ describe("PUT /api/documents/upload/local", () => {
       error: "You've reached the free limit of 3 documents. Delete one to upload another.",
       limit: { code: "DOCUMENT_LIMIT", max: 3 },
     });
-    expect(mocks.consumeRateLimit).not.toHaveBeenCalled();
+    expect(mocks.consumeUploadToken).not.toHaveBeenCalled();
     expect(mocks.putLocalFile).not.toHaveBeenCalled();
   });
 

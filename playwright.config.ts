@@ -20,6 +20,7 @@ const baseURL = process.env.E2E_BASE_URL ?? "http://localhost:3000";
 const e2eLimits = {
   QUESTIONS_PER_DAY: process.env.QUESTIONS_PER_DAY ?? "500",
   AGENT_RUNS_PER_DAY: process.env.AGENT_RUNS_PER_DAY ?? "100",
+  UPLOADS_PER_DAY: process.env.UPLOADS_PER_DAY ?? "500",
 };
 
 export default defineConfig({

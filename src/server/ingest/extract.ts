@@ -2,7 +2,7 @@ import "server-only";
 
 import { getDocumentProxy } from "unpdf";
 
-import type { FileKind } from "@/features/documents/upload-rules";
+import { textTooLong, type FileKind } from "@/features/documents/upload-rules";
 import { limitMessage } from "@/lib/limit-messages";
 
 // A failure the user can act on. Its message is shown in the Library as is.
@@ -27,13 +27,15 @@ type ExtractOptions = {
   onPage?: OnPage;
   // A PDF with more pages stops here, before any text is read (MAX_PAGES_PER_DOCUMENT).
   maxPages?: number;
+  // A Markdown or text file with more characters stops here (MAX_TEXT_CHARS).
+  maxTextChars?: number;
 };
 
 // Text of each page, normalised (see normalizeText). Markdown and text files are one page.
 export async function extractPages(
   bytes: Uint8Array,
   kind: FileKind,
-  { onPage, maxPages }: ExtractOptions = {},
+  { onPage, maxPages, maxTextChars }: ExtractOptions = {},
 ): Promise<string[]> {
   if (kind !== "pdf") {
     let text: string;
@@ -42,6 +44,8 @@ export async function extractPages(
     } catch {
       throw new IndexingError(messages.notUtf8);
     }
+    const tooLong = maxTextChars === undefined ? null : textTooLong(text, maxTextChars);
+    if (tooLong) throw new IndexingError(limitMessage(tooLong));
     await onPage?.(1, 1);
     return [normalizeText(text)];
   }
