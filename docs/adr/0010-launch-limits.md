@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-14
+- Amended: 2026-12-15 (text length, uploads a day, timeouts; see the end)
 
 ## Context
 
@@ -35,6 +36,8 @@ numbers; anything else fails env validation at build and start):
 | Documents per user, any state  | `MAX_DOCUMENTS_PER_USER`   | 3                 |
 | File size                      | `MAX_FILE_MB`              | 10                |
 | Pages per PDF                  | `MAX_PAGES_PER_DOCUMENT`   | 50                |
+| Characters per text file       | `MAX_TEXT_CHARS`           | 150,000           |
+| Uploads per user per day       | `UPLOADS_PER_DAY`          | 10 (UTC day)      |
 | Questions per user per minute  | `QUESTIONS_PER_MINUTE`     | 5 (sliding 60 s)  |
 | Questions per user per day     | `QUESTIONS_PER_DAY`        | 30 (UTC day)      |
 | Task requests per user per day | `AGENT_RUNS_PER_DAY`       | 5 (UTC day)       |
@@ -164,3 +167,38 @@ question limits.
 - The global breaker pauses questions for everyone, including us. Raising
   `GLOBAL_QUESTIONS_PER_DAY` and redeploying lifts it.
 - Duplicate detection only covers documents read after this change.
+
+## Amendment (2026-12-15): what the limits missed
+
+A review after launch found four gaps.
+
+**Text files had no length limit.** `MAX_PAGES_PER_DOCUMENT` only applies to PDFs; a Markdown or
+text file is one page however long it is. A 10 MB one is about 2.6 million tokens, $0.39 to
+embed, and deleting a document frees its slot, so one account could upload, delete and repeat at
+20 files an hour: about $8 an hour, outside the global breaker, which counts questions. Now:
+
+- `MAX_TEXT_CHARS` (150,000, about what 50 full pages hold). The browser counts before uploading
+  and shows a toast with the real numbers; `extractPages` counts again before anything is
+  embedded. An input limit, so it applies to unlimited users too.
+- `UPLOADS_PER_DAY` (10 per user, a daily counter of kind `upload`). Counted in `createDocument`,
+  in the transaction that inserts the row, because that is what leads to an embedding: an upload
+  token works again for the same path once its document is deleted, so counting tokens alone
+  could be got around. The token routes refuse once the day is used up, without counting.
+  Nothing gives an upload back: not deleting the document, nor a failed reading. Unlimited users
+  skip it.
+
+**"Try again" deleted the question.** It removed the messages created after the question, by
+`created_at`. Postgres keeps microseconds and a JavaScript `Date` milliseconds, so the question
+was later than its own time and went too. Messages now have `seq`, an identity column, and
+reading a chat and deciding what comes after a question go by it, never by time.
+
+**A timeout used up a question.** The AI SDK reports its own timeout as an abort, as if the user
+had pressed Stop, so the answer was saved as it was and the question counted. An abort the user
+didn't ask for is now an error: the question is given back, even if part of the answer had
+arrived, the answer is saved as failed, and a toast says it wasn't counted. Pressing Stop still
+counts. The route's `maxDuration` went from 120 s to 180 s, so the platform can't end a slow
+answer before the route gives its question back.
+
+**An error before the stream started used up a question.** Only the stream's `onEnd` gave
+questions back. Everything from the count to the start of the stream is now in one
+`try … finally` that does.

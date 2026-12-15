@@ -36,11 +36,12 @@ https://github.com/user-attachments/assets/b3fe4c3a-09d3-467a-a525-8d5982cb59f5
   own model.
 - **Private files and real account deletion.** Files sit in a private Blob store and are served
   only after an ownership check. Deleting your account deletes your rows and files.
-- **Free-tier limits, enforced on the server.** Each account gets up to 3 documents (10 MB and
-  50 pages each), 30 questions a day (5 a minute) and 5 task requests a day, and a connected AI
-  app 200 searches a day. A global daily cap on questions keeps the bill bounded. Every refusal
-  says which limit was hit and when it resets, the Library and composer show what's left, and
-  each number is an env var ([ADR 0010](docs/adr/0010-launch-limits.md)).
+- **Free-tier limits, enforced on the server.** Each account gets up to 3 documents (10 MB and 50
+  pages each, or 150,000 characters for text files), 10 uploads a day, 30 questions a day (5 a
+  minute) and 5 task requests a day, and a connected AI app 200 searches a day. A global daily cap
+  on questions keeps the bill bounded. Every refusal says which limit was hit and when it resets,
+  the Library and composer show what's left, and each number is an env var ([ADR
+  0010](docs/adr/0010-launch-limits.md)).
 
 ## Measured, not promised
 
@@ -151,9 +152,9 @@ a question reaches the model.
 
 <!-- tests:start -->
 
-Counted on 14 Nov 2026 by `pnpm readme:tests`:
+Counted on 15 Dec 2026 by `pnpm readme:tests`:
 
-- **678 Vitest tests** in 63 files (unit, component, and the evals' scoring and fixture checks), on every pull request.
+- **702 Vitest tests** in 64 files (unit, component, and the evals' scoring and fixture checks), on every pull request.
 - **10 integration test files** against a real Postgres (and, for some, a real model), run locally; CI has no database, so they skip there.
 - **57 Playwright tests** in 8 files (the signed-in flows, public pages, accessibility with axe, and the CSP), on every pull request against a production build with fake AI providers; a few that need the real services, such as an upload to Blob, skip there.
 
